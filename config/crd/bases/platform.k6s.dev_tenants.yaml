@@ -112,6 +112,27 @@ spec:
                 - memory
                 - pods
                 type: object
+              workspace:
+                description: Workspace optionally launches a browser IDE/notebook
+                  on the tenant's slice.
+                properties:
+                  enabled:
+                    description: Enabled turns the workspace on. When false, no workspace
+                      is created.
+                    type: boolean
+                  gpus:
+                    description: |-
+                      GPUs is the number of nvidia.com/gpu units to request for the workspace
+                      (0 = CPU only, so it still runs on a cluster with no GPUs).
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  image:
+                    default: quay.io/jupyter/minimal-notebook:latest
+                    description: Image is the container image to run. Defaults to
+                      a minimal Jupyter notebook.
+                    type: string
+                type: object
             required:
             - admins
             - quota

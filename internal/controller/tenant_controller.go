@@ -19,17 +19,29 @@ package controller
 import (
 	"context"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/adover06/k6s/api/v1alpha1"
 )
+
+// defaultWorkspaceImage is used when a Tenant enables a workspace without
+// naming an image.
+const defaultWorkspaceImage = "quay.io/jupyter/minimal-notebook:latest"
+
+// workspaceAppLabel selects the workspace pods behind the workspace Service.
+const workspaceAppLabel = "k6s-workspace"
+
+// gpuResource is the extended resource NVIDIA's device plugin advertises.
+const gpuResource corev1.ResourceName = "nvidia.com/gpu"
 
 // tenantLabel links a namespace back to the Tenant that owns it. The namespace
 // is tracked by this label rather than an owner reference on purpose; M4
@@ -49,6 +61,8 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=admin
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile keeps a Tenant's three children in sync: a namespace, a
 // ResourceQuota, and an admin RoleBinding. It is deliberately boring — fetch,
@@ -91,7 +105,73 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
+
+	if tenant.Spec.Workspace.Enabled {
+		if err := r.ensureWorkspace(ctx, &tenant, nsName); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	return ctrl.Result{}, nil
+}
+
+// ensureWorkspace launches (or keeps in sync) a browser-accessible Jupyter
+// workspace in the tenant namespace: one Deployment plus a ClusterIP Service on
+// port 8888. The workspace is the user's "connect to your resource" entry
+// point; reach it with `kubectl port-forward` locally or an Ingress in prod.
+func (r *TenantReconciler) ensureWorkspace(ctx context.Context, tenant *platformv1alpha1.Tenant, nsName string) error {
+	image := tenant.Spec.Workspace.Image
+	if image == "" {
+		image = defaultWorkspaceImage
+	}
+	selector := map[string]string{"app": workspaceAppLabel}
+	labels := map[string]string{"app": workspaceAppLabel, tenantLabel: tenant.Name}
+
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "workspace", Namespace: nsName}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
+		replicas := int32(1)
+		dep.Labels = labels
+		dep.Spec.Replicas = &replicas
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
+		dep.Spec.Template.Labels = selector
+
+		container := corev1.Container{
+			Name:  "notebook",
+			Image: image,
+			Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8888}},
+			// A fixed token keeps the MVP simple; the user connects with ?token=k6s.
+			Env: []corev1.EnvVar{{Name: "JUPYTER_TOKEN", Value: "k6s"}},
+			Resources: corev1.ResourceRequirements{
+				// Requests satisfy the namespace ResourceQuota (requests.cpu/memory).
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("250m"),
+					corev1.ResourceMemory: resource.MustParse("512Mi"),
+				},
+				Limits: corev1.ResourceList{},
+			},
+		}
+		if g := tenant.Spec.Workspace.GPUs; g > 0 {
+			container.Resources.Limits[gpuResource] = *resource.NewQuantity(int64(g), resource.DecimalSI)
+		}
+		dep.Spec.Template.Spec.Containers = []corev1.Container{container}
+		return controllerutil.SetControllerReference(tenant, dep, r.Scheme)
+	}); err != nil {
+		return err
+	}
+
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "workspace", Namespace: nsName}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		svc.Labels = labels
+		svc.Spec.Selector = selector
+		svc.Spec.Ports = []corev1.ServicePort{{
+			Name:       "http",
+			Port:       8888,
+			TargetPort: intstr.FromInt(8888),
+		}}
+		return controllerutil.SetControllerReference(tenant, svc, r.Scheme)
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

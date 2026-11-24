@@ -46,6 +46,24 @@ type TenantQuota struct {
 	Pods int32 `json:"pods"`
 }
 
+// WorkspaceSpec optionally launches an interactive environment (a Jupyter
+// notebook by default) inside the tenant namespace, so a user can connect to
+// their slice from a browser. This is the MVP "connect to your resource" path.
+type WorkspaceSpec struct {
+	// Enabled turns the workspace on. When false, no workspace is created.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+	// Image is the container image to run. Defaults to a minimal Jupyter notebook.
+	// +kubebuilder:default="quay.io/jupyter/minimal-notebook:latest"
+	// +optional
+	Image string `json:"image,omitempty"`
+	// GPUs is the number of nvidia.com/gpu units to request for the workspace
+	// (0 = CPU only, so it still runs on a cluster with no GPUs).
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	GPUs int32 `json:"gpus,omitempty"`
+}
+
 // TenantSpec defines the desired state of Tenant
 type TenantSpec struct {
 	// Admins are granted the cluster "admin" role within the tenant namespace.
@@ -57,6 +75,9 @@ type TenantSpec struct {
 	// +kubebuilder:validation:Enum=Retain;Delete
 	// +kubebuilder:default=Retain
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
+	// Workspace optionally launches a browser IDE/notebook on the tenant's slice.
+	// +optional
+	Workspace WorkspaceSpec `json:"workspace,omitempty"`
 }
 
 // TenantStatus defines the observed state of Tenant.

@@ -1,0 +1,16 @@
+apiVersion: platform.k6s.dev/v1alpha1
+kind: Tenant
+metadata:
+  name: demo
+spec:
+  admins:
+    - kind: User
+      name: student
+      apiGroup: rbac.authorization.k8s.io
+  quota:
+    cpu: "2"
+    memory: 4Gi
+    pods: 10
+  workspace:
+    enabled: true
+    # gpus: 1   # uncomment on a GPU node (needs the NVIDIA device plugin)
